@@ -2415,6 +2415,217 @@ async function exportPptxReport(){
   }catch(e){ toast("Couldn't build the PowerPoint file: "+e.message); }
 }
 
+/* ---------- Dashboard HTML/email report — same scope+filters currently on
+   screen (unlike the Excel/PowerPoint exports above, which always cover ALL
+   requests), rebuilt with hard-coded inline styles instead of the page's own
+   CSS classes/variables: email clients and paste targets don't load an
+   external stylesheet or resolve var(), and copy/paste never carries
+   ::before/::after pseudo-content, so the Channel & Retention tree's
+   connector lines are redrawn here as plain <div>/<table> elements. Always
+   the light palette, regardless of the app's current theme, since a sent or
+   pasted report shouldn't depend on the recipient's OS dark-mode setting. */
+function buildDashboardReportInner(){
+  var scope = state.dashScope;
+  var list = scopedRequests(scope);
+  var total = list.length;
+  var closedList = list.filter(function(r){ return CLOSED_STATUSES.indexOf(r.status)>-1; });
+  var openList = list.filter(function(r){ return CLOSED_STATUSES.indexOf(r.status)===-1 && REJECTED_STATUSES.indexOf(r.status)===-1 && NOT_CANCELLED_STATUSES.indexOf(r.status)===-1; });
+  var cancelledAmt = closedList.reduce(function(s,r){ return s+toAED(r.amount,r.region); },0);
+  var pendingAmt = openList.reduce(function(s,r){ return s+toAED(r.amount,r.region); },0);
+  var retainedList = list.filter(function(r){ return r.retain==="Retained"; });
+  var retained = retainedList.length;
+  var retainedAmt = retainedList.reduce(function(s,r){ return s+toAED(r.amount,r.region); },0);
+  var retRate = total? Math.round(retained/total*100) : 0;
+  var refundValueList = closedList.filter(function(r){ return r.refundMethod==="Same Payment Method"; });
+  var refundValueAmt = refundValueList.reduce(function(s,r){ return s+toAED(r.amount,r.region); },0);
+  var closedRate = total? Math.round(closedList.length/total*100) : 0;
+  var byType = countBy(list, function(r){ return r.orderType; });
+  var bucketCounts = { "new":0, open:0, closed:0, rejected:0 };
+  list.forEach(function(r){ Object.keys(STATUS_BUCKETS).forEach(function(k){ if(STATUS_BUCKETS[k].indexOf(r.status)>-1) bucketCounts[k]++; }); });
+
+  var C = { bg:"#F4F6F6", surface:"#FFFFFF", border:"#DDE3E3", ink:"#16222A", inkMuted:"#5B6B72", inkFaint:"#8A96A0",
+    accent:"#0D9488", good:"#16A34A", goodSoft:"#E3F6E9", bad:"#B91C1C", badSoft:"#FBE4E4",
+    warn:"#B45309", warnSoft:"#FDF1DD", info:"#2563EB", infoSoft:"#E6EDFC", accentSoft:"#E3F3F1" };
+
+  function kpiCell(label, value, sub, icon, bg, fg){
+    return '<td style="padding:6px;width:25%;vertical-align:top">'+
+      '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:'+C.surface+';border:1px solid '+C.border+';border-radius:16px">'+
+        '<tr><td style="padding:14px 16px">'+
+          '<span style="display:inline-block;width:28px;height:28px;line-height:28px;text-align:center;border-radius:9px;background:'+bg+';color:'+fg+';font-size:13px">'+icon+'</span> '+
+          '<span style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.03em;color:'+C.inkMuted+'">'+esc(label)+'</span>'+
+          '<div style="font-size:21px;font-weight:800;color:'+C.ink+';margin-top:6px">'+esc(value)+'</div>'+
+          '<div style="font-size:11px;color:'+C.inkFaint+';margin-top:2px">'+esc(sub)+'</div>'+
+        '</td></tr>'+
+      '</table>'+
+    '</td>';
+  }
+  var kpiCells = [
+    kpiCell("Requests", String(total), scopeLabel(scope), "🗂️", C.accentSoft, C.accent),
+    kpiCell("Cancelled Value", "AED "+fmtMoney(cancelledAmt), closedList.length+" closed", "💸", C.badSoft, C.bad),
+    kpiCell("Pending Value", "AED "+fmtMoney(pendingAmt), openList.length+" open", "⏳", C.warnSoft, C.warn),
+    kpiCell("Retention Rate", retRate+"%", retained+" of "+total+" retained", "🔁", C.goodSoft, C.good),
+    kpiCell("Retained Value", "AED "+fmtMoney(retainedAmt), retained+" retained", "🤝", C.goodSoft, C.good),
+    kpiCell("Refund Value", "AED "+fmtMoney(refundValueAmt), refundValueList.length+" via Same Payment Method", "↩️", C.infoSoft, C.info),
+    kpiCell("Closed Rate", closedRate+"%", closedList.length+" of "+total+" closed", "✅", C.goodSoft, C.good),
+    kpiCell("Store", String(byType["Store"]||0), "store orders", "🏬", C.accentSoft, C.accent),
+    kpiCell("Online", String(byType["Online"]||0), "online orders", "🛒", C.infoSoft, C.info),
+    kpiCell("New", String(bucketCounts["new"]), "not yet actioned", "🆕", C.infoSoft, C.info),
+    kpiCell("In Progress", String(bucketCounts.open), "being worked", "🚚", C.warnSoft, C.warn),
+    kpiCell("Cancelled", String(bucketCounts.closed), "fully cancelled", "✖️", C.badSoft, C.bad)
+  ];
+  var kpiRows = "";
+  for(var i=0;i<kpiCells.length;i+=4){ kpiRows += '<tr>'+kpiCells.slice(i,i+4).join("")+'</tr>'; }
+
+  // Cancellation Value Breakdown — same cut as renderCancellationBreakdown(),
+  // with each bar drawn as a two-cell table (colored + filler) since actual
+  // CSS width/flex bars aren't reliable once this leaves the live page.
+  function sumWhereAll(pred){ return closedList.filter(pred).reduce(function(s,r){ return s+toAED(r.amount,r.region); },0); }
+  var onlineRefund = sumWhereAll(function(r){ return r.orderType==="Online" && r.refundMethod==="Same Payment Method"; });
+  var onlineCOD    = sumWhereAll(function(r){ return r.orderType==="Online" && r.refundMethod==="Cash on Delivery"; });
+  var onlineCredit = sumWhereAll(function(r){ return r.orderType==="Online" && r.refundMethod==="Credit Note"; });
+  var storeRefund  = sumWhereAll(function(r){ return r.orderType==="Store"  && r.refundMethod==="Same Payment Method"; });
+  var storeCredit  = sumWhereAll(function(r){ return r.orderType==="Store"  && r.refundMethod==="Credit Note"; });
+  var storeCOD     = sumWhereAll(function(r){ return r.orderType==="Store"  && r.refundMethod==="Cash on Delivery"; });
+  var refundRequest = onlineRefund + storeRefund;
+  function pctTotal(v){ return cancelledAmt? Math.round(v/cancelledAmt*100) : 0; }
+  function barRow(label, val, color){
+    var p = Math.max(pctTotal(val), val>0?2:0);
+    return '<tr>'+
+      '<td style="padding:5px 8px;font-size:12.5px;color:'+C.ink+';white-space:nowrap">'+esc(label)+'</td>'+
+      '<td style="padding:5px 8px;width:100%"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>'+
+        '<td style="background:'+color+';border-radius:5px;height:8px;width:'+p+'%;font-size:1px;line-height:1px">&nbsp;</td>'+
+        '<td style="background:'+C.border+';border-radius:5px;height:8px;width:'+(100-p)+'%;font-size:1px;line-height:1px">&nbsp;</td>'+
+      '</tr></table></td>'+
+      '<td style="padding:5px 8px;font-size:12.5px;font-weight:700;white-space:nowrap;text-align:right">AED '+fmtMoney(val)+'</td>'+
+      '<td style="padding:5px 8px;font-size:11.5px;color:'+C.inkFaint+';text-align:right">'+pctTotal(val)+'%</td>'+
+    '</tr>';
+  }
+  var breakdownRows = barRow("Refund Request", refundRequest, C.good)+
+    barRow("Online COD", onlineCOD, C.warn)+
+    barRow("Stores Cancellation and Credit Note", storeCredit, C.info)+
+    (onlineCredit>0?barRow("Online Credit Note", onlineCredit, "#A16207"):"")+
+    (storeCOD>0?barRow("Store COD", storeCOD, "#BE185D"):"");
+
+  // Channel & Retention tree — same shape as renderChannelRetentionTree(),
+  // respecting whatever All/Paid Order/COD filter is currently selected on
+  // that card, redrawn with plain divs/tables instead of CSS li::before/
+  // ::after connectors (which never survive a copy/paste — they're not DOM).
+  var treeFilter = state.dashTreeFilter||"all";
+  var treeList = closedList;
+  if(treeFilter==="paid") treeList = treeList.filter(function(r){ return r.refundMethod!=="Cash on Delivery"; });
+  else if(treeFilter==="cod") treeList = treeList.filter(function(r){ return r.refundMethod==="Cash on Delivery"; });
+  var treeTotal = treeList.reduce(function(s,r){ return s+toAED(r.amount,r.region); },0);
+  function sumWhereTree(pred){
+    var rows = treeList.filter(pred);
+    return { amt: rows.reduce(function(s,r){ return s+toAED(r.amount,r.region); },0), n: rows.length };
+  }
+  var tOnline = sumWhereTree(function(r){ return r.orderType==="Online"; });
+  var tOnlineR = sumWhereTree(function(r){ return r.orderType==="Online" && r.retain==="Retained"; });
+  var tOnlineN = sumWhereTree(function(r){ return r.orderType==="Online" && r.retain!=="Retained"; });
+  var tStore = sumWhereTree(function(r){ return r.orderType==="Store"; });
+  var tStoreR = sumWhereTree(function(r){ return r.orderType==="Store" && r.retain==="Retained"; });
+  var tStoreN = sumWhereTree(function(r){ return r.orderType==="Store" && r.retain!=="Retained"; });
+  function pctOf(v, base){ return base? Math.round(v/base*100):0; }
+  function tbox(label, data, bg, fg, border, pct){
+    var mutedFg = (fg==="#FFFFFF") ? "rgba(255,255,255,.8)" : C.inkFaint;
+    return '<div style="display:inline-block;min-width:118px;background:'+bg+';border:1px solid '+(border||bg)+';border-radius:12px;padding:10px 16px;text-align:center">'+
+      '<div style="font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.03em;color:'+mutedFg+'">'+esc(label)+'</div>'+
+      '<div style="font-size:15px;font-weight:800;color:'+fg+'">AED '+fmtMoney(data.amt)+'</div>'+
+      '<div style="font-size:10.5px;color:'+mutedFg+'">'+data.n+' request(s)'+(pct!=null?' &middot; '+pct+'%':'')+'</div>'+
+    '</div>';
+  }
+  function vline(){ return '<div style="height:16px;width:1px;background:'+C.border+';margin:0 auto"></div>'; }
+  function leafRow(retainData, notRetainData, channelAmt){
+    return '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>'+
+      '<td width="50%" style="text-align:center;padding:0 4px">'+tbox("Retain", retainData, C.goodSoft, C.good, C.good, pctOf(retainData.amt, channelAmt))+'</td>'+
+      '<td width="50%" style="text-align:center;padding:0 4px">'+tbox("Not Retain", notRetainData, C.badSoft, C.bad, C.bad, pctOf(notRetainData.amt, channelAmt))+'</td>'+
+    '</tr></table>';
+  }
+  var treeHtml =
+    '<div style="text-align:center">'+
+      tbox("Cancelled Value", {amt:treeTotal, n:treeList.length}, C.accent, "#FFFFFF")+
+      vline()+
+      '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>'+
+        '<td width="50%" style="text-align:center;vertical-align:top;padding:0 8px">'+
+          tbox("Online", tOnline, C.surface, C.ink, C.border, pctOf(tOnline.amt, treeTotal))+ vline() + leafRow(tOnlineR, tOnlineN, tOnline.amt)+
+        '</td>'+
+        '<td width="50%" style="text-align:center;vertical-align:top;padding:0 8px">'+
+          tbox("Store", tStore, C.surface, C.ink, C.border, pctOf(tStore.amt, treeTotal))+ vline() + leafRow(tStoreR, tStoreN, tStore.amt)+
+        '</td>'+
+      '</tr></table>'+
+    '</div>';
+  var treeFilterNote = treeFilter==="paid" ? " — Paid Order only" : (treeFilter==="cod" ? " — COD only" : "");
+
+  return '<div style="max-width:980px;margin:0 auto;font-family:Arial,Helvetica,sans-serif;color:'+C.ink+'">'+
+    '<div style="background:'+C.surface+';border-radius:18px;padding:18px 22px;margin-bottom:14px;border:1px solid '+C.border+'">'+
+      '<div style="font-size:19px;font-weight:800">Pan Home Cancel Desk — Dashboard Report</div>'+
+      '<div style="font-size:12.5px;color:'+C.inkMuted+';margin-top:3px">Scope: '+esc(scopeLabel(scope))+' &middot; Generated '+esc(new Date().toLocaleString())+'</div>'+
+    '</div>'+
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin-bottom:14px">'+ kpiRows +'</table>'+
+    '<div style="background:'+C.surface+';border-radius:18px;padding:18px 22px;margin-bottom:14px;border:1px solid '+C.border+'">'+
+      '<div style="font-size:15px;font-weight:800;margin-bottom:2px">Cancellation Value Breakdown</div>'+
+      '<div style="font-size:12.5px;color:'+C.inkMuted+';margin-bottom:12px">How the total cancelled value splits between actual refunds, Cash on Delivery, and Credit Note.</div>'+
+      '<div style="font-size:25px;font-weight:800;margin-bottom:10px">AED '+fmtMoney(cancelledAmt)+' <span style="font-size:12.5px;font-weight:600;color:'+C.inkFaint+'">&middot; '+closedList.length+' closed request(s)</span></div>'+
+      '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">'+ breakdownRows +'</table>'+
+    '</div>'+
+    '<div style="background:'+C.surface+';border-radius:18px;padding:18px 22px;border:1px solid '+C.border+'">'+
+      '<div style="font-size:15px;font-weight:800;margin-bottom:2px">Cancelled Value by Channel &amp; Retention'+esc(treeFilterNote)+'</div>'+
+      '<div style="font-size:12.5px;color:'+C.inkMuted+';margin-bottom:14px">Online vs. Store, then how much of each was retained.</div>'+
+      treeHtml+
+    '</div>'+
+    '<div style="text-align:center;font-size:11px;color:'+C.inkFaint+';margin-top:14px">Pan Home Cancel Desk</div>'+
+  '</div>';
+}
+function buildDashboardReportHtml(){
+  return '<!doctype html><html><head><meta charset="utf-8"><title>Pan Home Cancel Desk — Dashboard Report</title></head>'+
+    '<body style="margin:0;padding:20px;background:#F4F6F6">'+ buildDashboardReportInner() +'</body></html>';
+}
+function exportHtmlReport(){
+  var html = buildDashboardReportHtml();
+  var blob = new Blob([html], {type:"text/html;charset=utf-8;"});
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement("a");
+  a.href = url; a.download = "pan-home-dashboard-report.html";
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(function(){ URL.revokeObjectURL(url); }, 2000);
+  toast("Dashboard HTML downloaded.");
+}
+async function copyDashboardForEmail(){
+  var html = buildDashboardReportInner();
+  var text = "Pan Home Cancel Desk — Dashboard Report (open the downloaded HTML file, or view it on the Dashboard, for the full styled version).";
+  try{
+    if(navigator.clipboard && window.ClipboardItem){
+      var item = new ClipboardItem({
+        "text/html": new Blob([html], {type:"text/html"}),
+        "text/plain": new Blob([text], {type:"text/plain"})
+      });
+      await navigator.clipboard.write([item]);
+      toast("Copied — paste it into your email (Ctrl/Cmd+V).");
+      return;
+    }
+  }catch(e){ /* fall through to the legacy copy path below */ }
+  // Legacy fallback for a browser/context without the async rich-content
+  // Clipboard API: render into an offscreen contenteditable node, select its
+  // contents, and use the deprecated but still-supported execCommand("copy").
+  try{
+    var host = document.createElement("div");
+    host.style.position = "fixed"; host.style.left = "-9999px"; host.style.top = "0";
+    host.contentEditable = "true";
+    host.innerHTML = html;
+    document.body.appendChild(host);
+    var range = document.createRange();
+    range.selectNodeContents(host);
+    var sel = window.getSelection();
+    sel.removeAllRanges(); sel.addRange(range);
+    document.execCommand("copy");
+    sel.removeAllRanges();
+    document.body.removeChild(host);
+    toast("Copied — paste it into your email (Ctrl/Cmd+V).");
+  }catch(e2){
+    toast("Couldn't copy to the clipboard — use Export HTML and attach the file instead.");
+  }
+}
+
 /* ---------- DASHBOARD ---------- */
 /* ---------- Health Check: cross-checks every request for data problems an
    agent/ops person should look at — status/refund mismatches, duplicates,
@@ -2688,6 +2899,8 @@ function renderDashboard(){
         '<div class="btnrow" style="gap:8px">'+
           '<button class="btn sm" id="exportXlsxBtn" title="Every request, every breakdown table — full workbook">📊 Export Excel</button>'+
           '<button class="btn sm" id="exportPptxBtn" title="The charts on this page, as a slide deck">📑 Export PowerPoint</button>'+
+          '<button class="btn sm" id="exportHtmlBtn" title="Same design as this page, as a standalone HTML file">🌐 Export HTML</button>'+
+          '<button class="btn sm" id="copyEmailBtn" title="Copy the same design — paste it straight into an email">✉️ Copy for Email</button>'+
         '</div>'+
       '</div>'+
     '</div>'+
@@ -3109,9 +3322,11 @@ function wireDashboard(){
   if(dfReason) dfReason.addEventListener("change", function(){ state.dashFilters.reason=this.value; state.dashDrilldownOpen=false; render(); });
   if(dfMinAED) dfMinAED.addEventListener("input", function(){ state.dashFilters.minAED=this.value; state.dashDrilldownOpen=false; render(); });
   if(dfMaxAED) dfMaxAED.addEventListener("input", function(){ state.dashFilters.maxAED=this.value; state.dashDrilldownOpen=false; render(); });
-  var xlsxBtn = $("#exportXlsxBtn"), pptxBtn = $("#exportPptxBtn");
+  var xlsxBtn = $("#exportXlsxBtn"), pptxBtn = $("#exportPptxBtn"), htmlBtn = $("#exportHtmlBtn"), emailBtn2 = $("#copyEmailBtn");
   if(xlsxBtn) xlsxBtn.addEventListener("click", function(){ exportXlsxReport(); });
   if(pptxBtn) pptxBtn.addEventListener("click", function(){ exportPptxReport(); });
+  if(htmlBtn) htmlBtn.addEventListener("click", function(){ exportHtmlReport(); });
+  if(emailBtn2) emailBtn2.addEventListener("click", function(){ copyDashboardForEmail(); });
   var drillBtn = $("#dashDrillExportBtn");
   if(drillBtn) drillBtn.addEventListener("click", function(){ exportDashDrilldownXlsx(); });
 }
