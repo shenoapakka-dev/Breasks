@@ -2904,18 +2904,22 @@ function renderChannelRetentionTree(list){
   var store = sumWhere(function(r){ return r.orderType==="Store"; });
   var storeRetain = sumWhere(function(r){ return r.orderType==="Store" && r.retain==="Retained"; });
   var storeNot = sumWhere(function(r){ return r.orderType==="Store" && r.retain!=="Retained"; });
-  function box(label, data, extraCls){
+  function pctOf(v, base){ return base ? Math.round(v/base*100) : 0; }
+  function box(label, data, extraCls, pct){
     return '<div class="tbox'+(extraCls?" "+extraCls:"")+'">'+
       '<div class="tlbl">'+esc(label)+'</div>'+
       '<div class="tval">AED '+fmtMoney(data.amt)+'</div>'+
-      '<div class="tsub">'+data.n+' request(s)</div>'+
+      '<div class="tsub">'+data.n+' request(s)'+(pct!=null?' · '+pct+'%':'')+'</div>'+
     '</div>';
   }
+  // Online/Store show their share of the grand total; Retain/Not Retain
+  // show their share of their OWN channel's total (not the grand total),
+  // since that's the comparison the tree is actually asking at that branch.
   function branch(channelLabel, channelData, retainData, notRetainData){
-    return '<li>'+box(channelLabel, channelData)+
+    return '<li>'+box(channelLabel, channelData, null, pctOf(channelData.amt, totalAmt))+
       '<ul>'+
-        '<li>'+box("Retain", retainData, "tone-good")+'</li>'+
-        '<li>'+box("Not Retain", notRetainData, "tone-bad")+'</li>'+
+        '<li>'+box("Retain", retainData, "tone-good", pctOf(retainData.amt, channelData.amt))+'</li>'+
+        '<li>'+box("Not Retain", notRetainData, "tone-bad", pctOf(notRetainData.amt, channelData.amt))+'</li>'+
       '</ul>'+
     '</li>';
   }
