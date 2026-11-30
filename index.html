@@ -612,6 +612,7 @@ var state = {
   route:"new",
   dashScope:"month",
   dashTreeFilter:"all", // local filter for the Channel & Retention tree card only: all | paid | cod
+  dashTreeRegions:[], // local multi-select region filter for the same card — empty means All
   dashRange:{from:"",to:""},
   dashFilters:{region:"",status:"",orderType:"",source:"",agent:"",reason:"",refundMethod:"",retain:"",minAED:"",maxAED:""},
   openCard:null,
@@ -1366,6 +1367,16 @@ function initGlobalEvents(){
     }
     if(t = e.target.closest(".scopebar button")){ state.dashScope = t.dataset.scope; render(); return; }
     if(t = e.target.closest("[data-tree-filter]")){ state.dashTreeFilter = t.dataset.treeFilter; render(); return; }
+    if(t = e.target.closest("[data-tree-region]")){
+      var rcode = t.dataset.treeRegion;
+      if(rcode==="all"){ state.dashTreeRegions = []; }
+      else{
+        var ridx = state.dashTreeRegions.indexOf(rcode);
+        if(ridx>-1) state.dashTreeRegions.splice(ridx,1); else state.dashTreeRegions.push(rcode);
+      }
+      render();
+      return;
+    }
     if(t = e.target.closest("[data-fu-preset]")){ state.fu.preset = t.dataset.fuPreset; state.fu.page=1; fuFetchDataDebounced(); render(); return; }
     if(t = e.target.closest("[data-fu-kpi]")){
       var fk = t.dataset.fuKpi;
@@ -2511,9 +2522,11 @@ function buildDashboardReportInner(){
   // that card, redrawn with plain divs/tables instead of CSS li::before/
   // ::after connectors (which never survive a copy/paste — they're not DOM).
   var treeFilter = state.dashTreeFilter||"all";
+  var treeRegions = state.dashTreeRegions||[];
   var treeList = closedList;
   if(treeFilter==="paid") treeList = treeList.filter(function(r){ return r.refundMethod!=="Cash on Delivery"; });
   else if(treeFilter==="cod") treeList = treeList.filter(function(r){ return r.refundMethod==="Cash on Delivery"; });
+  if(treeRegions.length) treeList = treeList.filter(function(r){ return treeRegions.indexOf(r.region)>-1; });
   var treeTotal = treeList.reduce(function(s,r){ return s+toAED(r.amount,r.region); },0);
   function sumWhereTree(pred){
     var rows = treeList.filter(pred);
@@ -2555,6 +2568,7 @@ function buildDashboardReportInner(){
       '</tr></table>'+
     '</div>';
   var treeFilterNote = treeFilter==="paid" ? " — Paid Order only" : (treeFilter==="cod" ? " — COD only" : "");
+  if(treeRegions.length) treeFilterNote += (treeFilterNote?", ":" — ")+treeRegions.join("/")+" only";
 
   return '<div style="max-width:980px;margin:0 auto;font-family:Arial,Helvetica,sans-serif;color:'+C.ink+'">'+
     '<div style="background:'+C.surface+';border-radius:18px;padding:18px 22px;margin-bottom:14px;border:1px solid '+C.border+'">'+
@@ -3103,9 +3117,11 @@ function renderCancellationBreakdown(list, prevTotal){
 // branching again to Retain/Not Retain.
 function renderChannelRetentionTree(list){
   var treeFilter = state.dashTreeFilter||"all";
+  var treeRegions = state.dashTreeRegions||[];
   var closedList = list.filter(function(r){ return CLOSED_STATUSES.indexOf(r.status)>-1; });
   if(treeFilter==="paid") closedList = closedList.filter(function(r){ return r.refundMethod!=="Cash on Delivery"; });
   else if(treeFilter==="cod") closedList = closedList.filter(function(r){ return r.refundMethod==="Cash on Delivery"; });
+  if(treeRegions.length) closedList = closedList.filter(function(r){ return treeRegions.indexOf(r.region)>-1; });
   var totalAmt = closedList.reduce(function(s,r){ return s+toAED(r.amount,r.region); },0);
   function sumWhere(pred){
     var rows = closedList.filter(pred);
@@ -3139,8 +3155,12 @@ function renderChannelRetentionTree(list){
   return '<div class="card">'+
     '<h2>Cancelled Value by Channel &amp; Retention</h2>'+
     '<p class="sub">The same total cancelled value, cut a different way: Online vs. Store, then how much of each was retained.</p>'+
-    '<div class="treefilterbar" style="margin-bottom:14px">'+
+    '<div class="treefilterbar" style="margin-bottom:10px">'+
       ["all","paid","cod"].map(function(f){ return '<button data-tree-filter="'+f+'" class="'+(treeFilter===f?"active":"")+'">'+({all:"All",paid:"Paid Order",cod:"COD"})[f]+'</button>'; }).join("")+
+    '</div>'+
+    '<div class="treefilterbar" style="margin-bottom:14px;flex-wrap:wrap;width:auto">'+
+      '<button data-tree-region="all" class="'+(treeRegions.length===0?"active":"")+'">All Regions</button>'+
+      REGIONS.map(function(r){ return '<button data-tree-region="'+r.code+'" class="'+(treeRegions.indexOf(r.code)>-1?"active":"")+'">'+r.code+'</button>'; }).join("")+
     '</div>'+
     '<div class="ctree"><ul><li>'+
       box("Cancelled Value", {amt:totalAmt, n:closedList.length}, "root")+
