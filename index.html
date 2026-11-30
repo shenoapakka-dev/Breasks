@@ -2451,12 +2451,170 @@ function buildDashboardReportInner(){
   var refundValueAmt = refundValueList.reduce(function(s,r){ return s+toAED(r.amount,r.region); },0);
   var closedRate = total? Math.round(closedList.length/total*100) : 0;
   var byType = countBy(list, function(r){ return r.orderType; });
+  var bySource = countBy(list, function(r){ return r.source||"Unspecified"; });
+  var byRefund = countBy(list, function(r){ return refundLabel(r.refundMethod); });
+  var byRetain = countBy(list, function(r){ return r.retain; });
+  var byStatus = countBy(list, function(r){ return STATUS[r.status]?STATUS[r.status].label:r.status; });
+  var byReason = countBy(list, function(r){ return r.reason; });
+  var byRegion = countBy(list, function(r){ return (REGIONS.filter(function(x){return x.code===r.region;})[0]||{}).label || r.region; });
+  var byRegionAmt = {};
+  list.forEach(function(r){ var k=(REGIONS.filter(function(x){return x.code===r.region;})[0]||{}).label||r.region; byRegionAmt[k]=(byRegionAmt[k]||0)+toAED(r.amount, r.region); });
+  var byAgent = countBy(list, function(r){ return r.agent; });
+  var byCustomer = {};
+  list.forEach(function(r){
+    var key = r.customerCode || mobileCore(r.mobile);
+    if(!key) return;
+    if(!byCustomer[key]) byCustomer[key] = { name:r.customerName||(r.customerCode?r.customerCode:r.mobile), count:0, amount:0 };
+    byCustomer[key].count++;
+    byCustomer[key].amount += toAED(r.amount, r.region);
+  });
+  var byCustomerCount = {}, byCustomerAmt = {};
+  Object.keys(byCustomer).forEach(function(code){
+    var label = byCustomer[code].name+" ("+code+")";
+    byCustomerCount[label] = byCustomer[code].count;
+    byCustomerAmt[label] = byCustomer[code].amount;
+  });
+  var withSeg = list.filter(function(r){ return r.orderSegment; });
+  var bySeg = countBy(withSeg, function(r){ return fulfillmentLabel(r.orderSegment); });
+  var trendBuckets = buildTrend(list, scope);
   var bucketCounts = { "new":0, open:0, closed:0, rejected:0 };
   list.forEach(function(r){ Object.keys(STATUS_BUCKETS).forEach(function(k){ if(STATUS_BUCKETS[k].indexOf(r.status)>-1) bucketCounts[k]++; }); });
 
   var C = { bg:"#F4F6F6", surface:"#FFFFFF", border:"#DDE3E3", ink:"#16222A", inkMuted:"#5B6B72", inkFaint:"#8A96A0",
     accent:"#0D9488", good:"#16A34A", goodSoft:"#E3F6E9", bad:"#B91C1C", badSoft:"#FBE4E4",
     warn:"#B45309", warnSoft:"#FDF1DD", info:"#2563EB", infoSoft:"#E6EDFC", accentSoft:"#E3F3F1" };
+  // Resolves the same "var(--cat-N)"/"var(--good)" color keys the live
+  // dashboard's donuts/trend chart use, to real hex — email clients and
+  // paste targets don't load the stylesheet that defines those variables,
+  // and always the light-theme values regardless of the app's current
+  // theme (a sent/pasted report shouldn't depend on the recipient's OS
+  // dark-mode setting).
+  var EMAIL_HEX = { "cat-1":"#0D9488","cat-2":"#7C3AED","cat-3":"#C2410C","cat-4":"#0369A1","cat-5":"#A16207","cat-6":"#BE185D",
+    good:"#16A34A", bad:"#B91C1C", warn:"#B45309", info:"#2563EB" };
+  function emailColor(label, colorMap, fallbackIndex){
+    var key = (colorMap && colorMap[label]) ? colorMap[label] : FALLBACK_CATS[fallbackIndex%FALLBACK_CATS.length];
+    return EMAIL_HEX[key] || "#8A96A0";
+  }
+  // Charts become actual <img> (canvas-rendered PNG), not inline <svg> —
+  // copy/paste into an email compose box frequently strips <svg> entirely
+  // or drops the styles it depends on, while a plain image always survives
+  // intact in any paste target or mail client.
+  function donutPng(pairs, colorMap, size){
+    var total = pairs.reduce(function(s,p){ return s+p.value; },0);
+    if(!total) return null;
+    size = size||150;
+    var canvas = document.createElement("canvas");
+    canvas.width = size; canvas.height = size;
+    var ctx = canvas.getContext("2d");
+    var cx=size/2, cy=size/2, R=size*0.32, lw=size*0.13, gap=0.05, start=-Math.PI/2;
+    pairs.forEach(function(p,i){
+      var frac = p.value/total, sweep = frac*Math.PI*2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, R, start, start+Math.max(0, sweep-gap));
+      ctx.lineWidth = lw; ctx.strokeStyle = emailColor(p.label, colorMap, i); ctx.lineCap = "butt";
+      ctx.stroke();
+      start += sweep;
+    });
+    ctx.fillStyle = C.ink; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.font = "bold "+Math.round(size*0.17)+"px Arial"; ctx.fillText(String(total), cx, cy-size*0.03);
+    ctx.fillStyle = C.inkFaint; ctx.font = Math.round(size*0.075)+"px Arial"; ctx.fillText("total", cx, cy+size*0.13);
+    return canvas.toDataURL("image/png");
+  }
+  function donutBlock(title, m, colorMap){
+    var pairs = toPairs(m);
+    var total = pairs.reduce(function(s,p){ return s+p.value; },0);
+    var img = donutPng(pairs, colorMap);
+    var legendRows = pairs.map(function(p,i){
+      var pct = total? Math.round(p.value/total*100) : 0;
+      return '<tr>'+
+        '<td style="padding:3px 6px"><span style="display:inline-block;width:9px;height:9px;border-radius:3px;background:'+emailColor(p.label,colorMap,i)+'">&nbsp;</span></td>'+
+        '<td style="padding:3px 10px 3px 0;font-size:12px;color:'+C.inkMuted+';white-space:nowrap">'+esc(p.label)+'</td>'+
+        '<td style="padding:3px 6px;font-size:12px;font-weight:700;color:'+C.ink+';text-align:right;white-space:nowrap">'+p.value+' ('+pct+'%)</td>'+
+      '</tr>';
+    }).join("");
+    return cardWrap(title, "", '<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>'+
+      '<td style="padding:4px;vertical-align:middle">'+(img?'<img src="'+img+'" width="150" height="150" alt="'+esc(title)+'" style="display:block">':'<div style="font-size:12px;color:'+C.inkFaint+'">No data yet.</div>')+'</td>'+
+      '<td style="padding:4px 4px 4px 14px;vertical-align:middle"><table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse">'+(legendRows||'<tr><td style="font-size:12px;color:'+C.inkFaint+'">No data yet.</td></tr>')+'</table></td>'+
+    '</tr></table>');
+  }
+  function countBarRow(label, value, max, color, displayVal){
+    var p = max? Math.max(4, Math.round(value/max*100)) : 0;
+    return '<tr>'+
+      '<td style="padding:4px 8px;font-size:12px;color:'+C.ink+';white-space:nowrap;max-width:200px;overflow:hidden;text-overflow:ellipsis">'+esc(label)+'</td>'+
+      '<td style="padding:4px 8px;width:100%"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>'+
+        '<td style="background:'+color+';border-radius:5px;height:8px;width:'+p+'%;font-size:1px;line-height:1px">&nbsp;</td>'+
+        '<td style="background:'+C.border+';border-radius:5px;height:8px;width:'+(100-p)+'%;font-size:1px;line-height:1px">&nbsp;</td>'+
+      '</tr></table></td>'+
+      '<td style="padding:4px 8px;font-size:12px;font-weight:700;white-space:nowrap;text-align:right">'+esc(displayVal)+'</td>'+
+    '</tr>';
+  }
+  function barListBlock(title, sub, m, limit, fmt, showSharePct){
+    var pairs = toPairs(m).slice(0, limit||8);
+    if(!pairs.length) return cardWrap(title, sub, '<div style="font-size:12px;color:'+C.inkFaint+'">No data yet.</div>');
+    var max = Math.max.apply(null, pairs.map(function(p){ return p.value; }));
+    var grandTotal = showSharePct ? Object.keys(m).reduce(function(s,k){ return s+m[k]; },0) : 0;
+    var rows = pairs.map(function(p){
+      var dv = fmt ? fmt(p.value) : String(p.value);
+      if(showSharePct && grandTotal) dv += " ("+Math.round(p.value/grandTotal*100)+"%)";
+      return countBarRow(p.label, p.value, max, C.accent, dv);
+    }).join("");
+    return cardWrap(title, sub, '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">'+rows+'</table>');
+  }
+  // Requests Over Time — same stacked-by-region shape as renderTrendSVG(),
+  // drawn to canvas for the same copy/paste-survival reason as the donuts.
+  function trendPng(buckets){
+    var W=860, H=210, padL=8, padB=24, padT=10, n=buckets.length;
+    if(!n) return null;
+    var max = Math.max(1, Math.max.apply(null, buckets.map(function(b){ return b.value; })));
+    var canvas = document.createElement("canvas");
+    canvas.width = W; canvas.height = H;
+    var ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#FFFFFF"; ctx.fillRect(0,0,W,H);
+    ctx.strokeStyle = C.border; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(padL, H-padB); ctx.lineTo(W-padL, H-padB); ctx.stroke();
+    var bw = (W-padL*2)/n, chartH = H-padB-padT;
+    buckets.forEach(function(b,i){
+      var x = padL+i*bw, bwReal = Math.max(2, bw-2), cum = 0;
+      REGIONS.forEach(function(rg){
+        var v = b.byRegion[rg.code]||0; if(!v) return;
+        var h = Math.max(1, Math.round(v/max*chartH));
+        ctx.fillStyle = EMAIL_HEX[REGION_COLORS[rg.code]]||"#8A96A0";
+        ctx.fillRect(x+1, H-padB-cum-h, bwReal, h);
+        cum += h;
+      });
+      if(b.label){
+        ctx.fillStyle = C.inkFaint; ctx.font = "9px Arial"; ctx.textAlign = "center";
+        ctx.fillText(b.label, x+bw/2, H-7);
+      }
+    });
+    return canvas.toDataURL("image/png");
+  }
+  function regionLegendBlock(list2){
+    var stats = {}; REGIONS.forEach(function(rg){ stats[rg.code] = {count:0, amt:0}; });
+    list2.forEach(function(r){ if(stats[r.region]){ stats[r.region].count++; stats[r.region].amt += toAED(r.amount, r.region); } });
+    return '<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin-top:10px"><tr>'+
+      REGIONS.map(function(rg){
+        var s = stats[rg.code];
+        return '<td style="padding:4px 10px 4px 0"><table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:'+C.bg+';border-radius:9px"><tr><td style="padding:7px 11px;font-size:12px;white-space:nowrap">'+
+          '<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:'+(EMAIL_HEX[REGION_COLORS[rg.code]]||"#8A96A0")+'">&nbsp;</span> '+
+          '<b style="color:'+C.ink+'">'+esc(rg.label)+'</b> <span style="color:'+C.inkMuted+'">'+s.count+' req'+(s.count===1?"":"s")+'</span> <b style="color:'+C.ink+'">AED '+fmtMoney(s.amt)+'</b>'+
+        '</td></tr></table></td>';
+      }).join("")+
+    '</tr></table>';
+  }
+  function cardWrap(title, sub, inner){
+    return '<div style="background:'+C.surface+';border-radius:18px;padding:18px 22px;margin-bottom:14px;border:1px solid '+C.border+'">'+
+      '<div style="font-size:15px;font-weight:800;margin-bottom:2px">'+esc(title)+'</div>'+
+      (sub?'<div style="font-size:12.5px;color:'+C.inkMuted+';margin-bottom:12px">'+esc(sub)+'</div>':'')+
+      inner+
+    '</div>';
+  }
+  function twoCol(a, b){
+    return '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>'+
+      '<td width="50%" style="padding:0 7px 0 0;vertical-align:top">'+a+'</td>'+
+      '<td width="50%" style="padding:0 0 0 7px;vertical-align:top">'+b+'</td>'+
+    '</tr></table>';
+  }
 
   function kpiCell(label, value, sub, icon, bg, fg){
     return '<td style="padding:6px;width:25%;vertical-align:top">'+
@@ -2582,11 +2740,31 @@ function buildDashboardReportInner(){
       '<div style="font-size:25px;font-weight:800;margin-bottom:10px">AED '+fmtMoney(cancelledAmt)+' <span style="font-size:12.5px;font-weight:600;color:'+C.inkFaint+'">&middot; '+closedList.length+' closed request(s)</span></div>'+
       '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">'+ breakdownRows +'</table>'+
     '</div>'+
-    '<div style="background:'+C.surface+';border-radius:18px;padding:18px 22px;border:1px solid '+C.border+'">'+
-      '<div style="font-size:15px;font-weight:800;margin-bottom:2px">Cancelled Value by Channel &amp; Retention'+esc(treeFilterNote)+'</div>'+
-      '<div style="font-size:12.5px;color:'+C.inkMuted+';margin-bottom:14px">Online vs. Store, then how much of each was retained.</div>'+
-      treeHtml+
-    '</div>'+
+    cardWrap("Cancelled Value by Channel & Retention"+treeFilterNote, "Online vs. Store, then how much of each was retained.", treeHtml)+
+    cardWrap("Requests Over Time",
+      (scope==="today"?"Hourly for today":(scope==="month"?"Daily for this month":(scope==="custom"?"Across the selected range":"Monthly, last 12 months")))+" — stacked by region.",
+      (function(){ var img = trendPng(trendBuckets); return (img?'<img src="'+img+'" width="100%" style="display:block;max-width:860px">':'<div style="font-size:12px;color:'+C.inkFaint+'">No data yet.</div>')+regionLegendBlock(list); })()
+    )+
+    twoCol(
+      donutBlock("Order Type", byType, {"Store":"cat-1","Online":"cat-2"}),
+      donutBlock("Source of Request", bySource, {"Call Center":"cat-1","Care Email":"cat-5","Store":"cat-2","Unspecified":"cat-6"})
+    )+
+    twoCol(
+      donutBlock("Refund Method", byRefund, {"Same Payment Method":"cat-3","Credit Note":"cat-4","Cash on Delivery - No Refund":"cat-5"}),
+      donutBlock("Retain vs Not Retain", byRetain, {"Retained":"good","Not Retained":"bad"})
+    )+
+    donutBlock("Request Status", byStatus, {"New":"warn","Rejected — Returned to Agent":"bad","Not Cancelled (Technical Issue)":"bad","Approved & Sent to the Store":"good","Sent to the Store":"info","Sent To the Store For Cancellation & Refund":"info","Sent To the Store For Cancellation & Keep Credit Note":"cat-6","Sent to Online Team":"cat-2","Cancelled with Refund Same Payment Method":"cat-4","Cancelled With Credit Note":"cat-3","Cancelled CDF":"cat-5"})+
+    barListBlock("Top Cancellation Reasons", "Ranked by volume"+(scope!=="all"?" "+scopeLabel(scope):"")+".", byReason, 8, null, true)+
+    (Object.keys(bySeg).length ? barListBlock("By Fulfillment Type (ETM)", "", bySeg, 8, null, true) : "")+
+    twoCol(
+      barListBlock("By Region — count", "", byRegion, 6),
+      barListBlock("By Region — value (AED)", "", byRegionAmt, 6, function(v){ return "AED "+fmtMoney(v); })
+    )+
+    barListBlock("By Agent", "", byAgent, 8)+
+    twoCol(
+      barListBlock("Top Customers — count", "", byCustomerCount, 8),
+      barListBlock("Top Customers — value (AED)", "", byCustomerAmt, 8, function(v){ return "AED "+fmtMoney(v); })
+    )+
     '<div style="text-align:center;font-size:11px;color:'+C.inkFaint+';margin-top:14px">Pan Home Cancel Desk</div>'+
   '</div>';
 }
