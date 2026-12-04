@@ -799,7 +799,12 @@ function findDuplicateRequest(lnVal, webVal, newScope){
   lnVal = (lnVal||"").toUpperCase(); webVal = (webVal||"").toUpperCase();
   return state.requests.filter(function(r){
     var rl = (r.lnOrder||"").toUpperCase(), rw = (r.webOrderNumber||"").toUpperCase();
-    var matches = (lnVal && rl===lnVal) || (webVal && rw && rw===webVal);
+    // Cross-field on purpose: an order number entered as the LN order on one
+    // request and (mistakenly, or just inconsistently) as the Web order on
+    // another is still the same order — checking lnVal/webVal against BOTH
+    // stored fields is what catches that, instead of only matching ln-to-ln
+    // and web-to-web.
+    var matches = (lnVal && (rl===lnVal || rw===lnVal)) || (webVal && (rl===webVal || rw===webVal));
     if(!matches || r.status==="rejected") return false;
     var bothItemLevel = r.scope==="Specific Item(s)" && newScope==="Specific Item(s)";
     return !bothItemLevel;
@@ -812,7 +817,7 @@ function findItemLevelSiblings(lnVal, webVal){
   lnVal = (lnVal||"").toUpperCase(); webVal = (webVal||"").toUpperCase();
   return state.requests.filter(function(r){
     var rl = (r.lnOrder||"").toUpperCase(), rw = (r.webOrderNumber||"").toUpperCase();
-    var matches = (lnVal && rl===lnVal) || (webVal && rw && rw===webVal);
+    var matches = (lnVal && (rl===lnVal || rw===lnVal)) || (webVal && (rl===webVal || rw===webVal));
     return matches && r.status!=="rejected" && r.scope==="Specific Item(s)";
   });
 }
@@ -821,7 +826,7 @@ function findRejectedMatch(lnVal, webVal){
   lnVal = (lnVal||"").toUpperCase(); webVal = (webVal||"").toUpperCase();
   return state.requests.filter(function(r){
     var rl = (r.lnOrder||"").toUpperCase(), rw = (r.webOrderNumber||"").toUpperCase();
-    var matches = (lnVal && rl===lnVal) || (webVal && rw && rw===webVal);
+    var matches = (lnVal && (rl===lnVal || rw===lnVal)) || (webVal && (rl===webVal || rw===webVal));
     return matches && r.status==="rejected";
   })[0];
 }
@@ -923,7 +928,7 @@ async function submitRequest(){
   else if(!ORDER_NO_RE.test(lnVal)) fail(lnEl);
   if(!mobileEl.value.trim()) fail(mobileEl);
   if(!regionEl.value) fail(regionEl);
-  if(!amountEl.value || isNaN(parseFloat(amountEl.value))) fail(amountEl);
+  if(!amountEl.value || isNaN(parseFloat(amountEl.value)) || parseFloat(amountEl.value)<=0) fail(amountEl);
   if(!reasonEl.value) fail(reasonEl);
   if(!sourceEl.value) fail(sourceEl);
   if(!scopeEl.value) fail(scopeEl);
@@ -940,6 +945,17 @@ async function submitRequest(){
   if(orderType==="Online" && ORDER_NO_RE.test(webVal)){
     var m2 = PREFIX_MAP[webVal.slice(0,2).toUpperCase()];
     if(m2 && m2.every(function(x){ return x.type && x.type!=="Online"; })) fail(webEl);
+  }
+
+  // A zero/blank/negative amount isn't just a missing field — it's a
+  // cancellation that would carry no value anywhere downstream, so it gets
+  // the same blocking popup as a duplicate order instead of only the
+  // generic "fix the red field(s)" toast below.
+  if(amountEl.value && !isNaN(parseFloat(amountEl.value)) && parseFloat(amountEl.value)<=0){
+    fail(amountEl);
+    showAlertModal("Invalid Amount", "The cancellation amount must be greater than zero.\n\nPlease enter the correct order amount before submitting.");
+    amountEl.focus();
+    return false;
   }
 
   // Block a second cancellation request against an order that already has
