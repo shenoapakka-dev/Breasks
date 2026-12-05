@@ -389,6 +389,7 @@ table.teamtbl td{padding:9px 10px;border-bottom:1px solid var(--border);vertical
 <div id="fuPopupRoot"></div>
 <div id="fuChatRoot"></div>
 <div id="alertModalRoot"></div>
+<div id="itemSiblingModalRoot"></div>
 
 <script>
 (function(){
@@ -590,6 +591,53 @@ function renderAlertModal(){
     '</div>'+
   '</div>';
 }
+// Same look as the alert modal above, but for the one case that needs more
+// than a title+message: an item-level request landing on an order that
+// already has other item-level request(s) on it. Shows exactly which items
+// are already spoken for, and — when the ETM item table is on screen so the
+// remaining items/quantities are actually known — a one-click way to
+// pre-select just what's left instead of making the agent work it out by hand.
+function showItemSiblingModal(payload){
+  state.itemSiblingModal = payload;
+  renderOverlays();
+}
+function closeItemSiblingModal(){
+  state.itemSiblingModal = null;
+  renderOverlays();
+}
+function renderItemSiblingModal(){
+  var root = $("#itemSiblingModalRoot"); if(!root) return;
+  var m = state.itemSiblingModal;
+  if(!m){ root.innerHTML = ""; return; }
+  var already = m.siblings.map(function(s){
+    var lines = s.items.length
+      ? s.items.map(function(it){ return '<div style="font-size:12.5px;color:var(--ink-muted)">• '+esc(it.desc)+(it.code?' ('+esc(it.code)+')':'')+(it.qty!=null?' — qty '+it.qty:'')+'</div>'; }).join("")
+      : '<div style="font-size:12.5px;color:var(--ink-muted)">• (items not on file)</div>';
+    return '<div style="margin-bottom:8px"><div style="font-weight:600;font-size:12.5px;margin-bottom:3px">'+esc(s.id)+'</div>'+lines+'</div>';
+  }).join("");
+  var remainingHtml = "";
+  if(m.remaining && m.remaining.length){
+    remainingHtml = '<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">'+
+      '<div style="font-weight:600;font-size:12.5px;margin-bottom:5px">Remaining items on this order</div>'+
+      m.remaining.map(function(it){ return '<div style="font-size:12.5px">• '+esc(it.desc)+' ('+esc(it.code)+') — qty '+it.qty+'</div>'; }).join("")+
+    '</div>';
+  } else if(m.remaining){
+    remainingHtml = '<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);font-size:12.5px;color:var(--ink-muted)">No items remain on this order — everything on it has already been requested.</div>';
+  }
+  root.innerHTML = '<div class="alert-overlay" data-isib-overlay>'+
+    '<div class="alert-box" style="max-width:460px">'+
+      '<button type="button" class="alert-close" data-isib-close aria-label="Close">✕</button>'+
+      '<h3>⚠ Order '+esc(m.orderLabel)+' Already Has Item-Level Request(s)</h3>'+
+      '<div style="font-size:12.5px;color:var(--ink-muted);margin-bottom:4px">Already requested:</div>'+
+      already+
+      remainingHtml+
+      '<div class="btnrow" style="margin-top:14px;gap:8px">'+
+        (m.remaining && m.remaining.length ? '<button type="button" class="btn primary sm" data-isib-use-remaining>Continue with remaining items</button>' : '')+
+        '<button type="button" class="btn sm" data-isib-close>OK, I’ll check manually</button>'+
+      '</div>'+
+    '</div>'+
+  '</div>';
+}
 function startOfDay(d){ var x=new Date(d); x.setHours(0,0,0,0); return x.getTime(); }
 function startOfMonth(d){ var x=new Date(d); x.setDate(1); x.setHours(0,0,0,0); return x.getTime(); }
 function toMs(v){ var t = (typeof v==="number") ? v : new Date(v).getTime(); return isNaN(t) ? 0 : t; }
@@ -617,6 +665,7 @@ var state = {
   dashFilters:{region:"",status:"",orderType:"",source:"",agent:"",reason:"",refundMethod:"",retain:"",minAED:"",maxAED:""},
   openCard:null,
   alertModal:null,
+  itemSiblingModal:null,
   filters:{ q:"", status:"", orderType:"", region:"", agent:"", refundMethod:"", retain:"", reason:"", minAED:"", maxAED:"", bucket:"" },
   fu: null // set below once fuInitialState() is defined (function declarations are hoisted, so this is fine)
 };
@@ -829,6 +878,72 @@ function findRejectedMatch(lnVal, webVal){
     var matches = (lnVal && (rl===lnVal || rw===lnVal)) || (webVal && (rl===webVal || rw===webVal));
     return matches && r.status==="rejected";
   })[0];
+}
+// Pulls {desc, code, qty} back out of the structured line syncItemsTotals()
+// writes into a request's stored Items field ("Desc (CODE) — cancel X of Y @
+// price = total"). A line that doesn't match that shape (free-typed items, or
+// an "other charge" line with no code) is kept as a plain, code-less note so
+// it still shows up in the sibling list instead of silently disappearing.
+function parseCancelledItemsText(text){
+  if(!text) return [];
+  return String(text).split("\n").map(function(line){
+    line = line.trim();
+    if(!line) return null;
+    var m = line.match(/^(.*?)\s*\(([^)]+)\)\s*—\s*cancel\s+([\d.]+)\s+of\s+([\d.]+)/);
+    if(m) return { desc: m[1].trim(), code: m[2].trim(), qty: parseFloat(m[3])||0 };
+    return { desc: line, code: null, qty: null };
+  }).filter(Boolean);
+}
+// Sums already-cancelled quantity per item code across a set of item-level
+// sibling requests on the same order, so a new item-level request can tell
+// how much of each item is still actually available to cancel.
+function aggregateSiblingItems(siblings){
+  var map = {};
+  siblings.forEach(function(s){
+    parseCancelledItemsText(s.items).forEach(function(it){
+      if(!it.code) return;
+      var key = it.code.toUpperCase();
+      if(!map[key]) map[key] = { desc: it.desc, code: it.code, qty: 0 };
+      map[key].qty += (it.qty||0);
+    });
+  });
+  return map;
+}
+// Re-checks (or un-checks) the live item picker's rows to match a computed
+// "remaining items" list, by toggling the real checkbox/qty inputs and
+// dispatching real change/input events — so the picker's own existing
+// listeners do the actual state update and re-render, exactly as if the
+// agent had clicked them. Re-queries each row by its stable index after
+// every toggle since checking a box rebuilds the table (buildItemPicker),
+// which would otherwise leave later iterations holding detached elements.
+function applyRemainingItemsToItemPicker(remaining){
+  if(!remaining || !remaining.length) return;
+  var remainMap = {};
+  remaining.forEach(function(r){ remainMap[r.code.toUpperCase()] = r.qty; });
+  var indexToCode = {};
+  document.querySelectorAll('#itemsField tr[data-rowkey^="i"]').forEach(function(tr){
+    var i = tr.dataset.rowkey.slice(1);
+    var codeCell = tr.children[2];
+    indexToCode[i] = codeCell ? codeCell.textContent.trim().toUpperCase() : "";
+  });
+  Object.keys(indexToCode).forEach(function(i){
+    var want = remainMap[indexToCode[i]];
+    var cb = document.querySelector('#itemsField [data-isel="'+i+'"]');
+    if(!cb) return;
+    var shouldCheck = want > 0;
+    if(cb.checked !== shouldCheck){ cb.checked = shouldCheck; cb.dispatchEvent(new Event("change", {bubbles:true})); }
+  });
+  Object.keys(indexToCode).forEach(function(i){
+    var want = remainMap[indexToCode[i]];
+    if(!(want > 0)) return;
+    var qtyInput = document.querySelector('#itemsField [data-iqty="'+i+'"]');
+    if(qtyInput && parseFloat(qtyInput.value) !== want){
+      qtyInput.value = want;
+      qtyInput.dispatchEvent(new Event("input", {bubbles:true}));
+      qtyInput.dispatchEvent(new Event("change", {bubbles:true}));
+    }
+  });
+  toast("Pre-selected the remaining items on this order — review before submitting.");
 }
 
 /* Parses the plain text an agent copy-pastes straight off an ETM order-details page
@@ -1370,6 +1485,8 @@ function initGlobalEvents(){
     var t;
     if(t = e.target.closest("[data-theme-toggle]")){ toggleTheme(); return; }
     if(t = e.target.closest("[data-alert-close]") || (e.target.hasAttribute && e.target.hasAttribute("data-alert-overlay") ? e.target : null)){ closeAlertModal(); return; }
+    if(t = e.target.closest("[data-isib-use-remaining]")){ applyRemainingItemsToItemPicker(state.itemSiblingModal && state.itemSiblingModal.remaining); closeItemSiblingModal(); return; }
+    if(t = e.target.closest("[data-isib-close]") || (e.target.hasAttribute && e.target.hasAttribute("data-isib-overlay") ? e.target : null)){ closeItemSiblingModal(); return; }
     if(t = e.target.closest(".roletoggle label")){
       $all(".roletoggle label").forEach(function(l){ l.classList.remove("checked"); });
       t.classList.add("checked");
@@ -1781,6 +1898,7 @@ function wireNewRequest(){
   }
   var lastRejectedToast = "";
   var lastDupModalKey = "";
+  var lastSiblingModalKey = "";
   function checkDuplicateOrderNo(suppressModal){
     var lnVal = (form.lnOrder.value||"").trim().toUpperCase();
     var webVal = (form.webOrderNumber.value||"").trim().toUpperCase();
@@ -1810,8 +1928,24 @@ function wireNewRequest(){
     var siblings = (scopeVal==="Specific Item(s)" && (lnVal||webVal)) ? findItemLevelSiblings(lnVal, webVal) : [];
     if(siblings.length){
       hint.textContent = "ℹ This order already has "+siblings.length+" item-level request(s) on it: "+siblings.map(function(s){ return s.id; }).join(", ")+". Make sure this isn't the same item.";
+      var sibKey = lnVal+"|"+webVal+"|"+siblings.map(function(s){ return s.id; }).sort().join(",");
+      if(!suppressModal && lastSiblingModalKey!==sibKey){
+        lastSiblingModalKey = sibKey;
+        var cancelledMap = aggregateSiblingItems(siblings);
+        var siblingBlocks = siblings.map(function(s){ return { id: s.id, items: parseCancelledItemsText(s.items) }; });
+        var remaining = null;
+        if(itemSelections.length){
+          remaining = itemSelections.map(function(it){
+            var already = cancelledMap[(it.code||"").toUpperCase()];
+            var left = Math.max(0, it.orderedQty - (already ? already.qty : 0));
+            return { desc: it.desc, code: it.code, qty: left };
+          }).filter(function(x){ return x.qty>0; });
+        }
+        showItemSiblingModal({ orderLabel: lnVal||webVal, siblings: siblingBlocks, remaining: remaining });
+      }
       return;
     }
+    lastSiblingModalKey = "";
     var rej = (lnVal||webVal) ? findRejectedMatch(lnVal, webVal) : null;
     if(rej){
       hint.textContent = "ℹ A previous request for this order ("+rej.id+") was rejected — you can still submit a new one.";
@@ -3867,7 +4001,7 @@ function renderChatWidget(){
     '</div>';
   var box = $("#fuChatMsgs"); if(box) box.scrollTop = box.scrollHeight;
 }
-function renderOverlays(){ renderReminderPopup(); renderChatWidget(); renderAlertModal(); }
+function renderOverlays(){ renderReminderPopup(); renderChatWidget(); renderAlertModal(); renderItemSiblingModal(); }
 
 /* ---------- small render helpers ---------- */
 function fuPriorityBadge(p){
