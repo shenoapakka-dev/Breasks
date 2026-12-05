@@ -2875,8 +2875,17 @@ function computeHealthIssues(){
     var list = byOrder[key];
     if(list.length<2) return;
     list.forEach(function(r){
-      var others = list.filter(function(x){ return x.id!==r.id; }).map(function(x){ return x.id; });
-      if(!others.length) return; // nothing left to point at once self-matches are removed
+      // Mirror findDuplicateRequest's own exception: two separate item-level
+      // requests on the same order (different items cancelled one at a time)
+      // are a legitimate workflow, not a duplicate — so a sibling only
+      // counts against r here if the two of them wouldn't also have been
+      // allowed to coexist at submit time.
+      var others = list.filter(function(x){
+        if(x.id===r.id) return false;
+        var bothItemLevel = x.scope==="Specific Item(s)" && r.scope==="Specific Item(s)";
+        return !bothItemLevel;
+      }).map(function(x){ return x.id; });
+      if(!others.length) return; // nothing left to point at once self- and item-level matches are removed
       add(r, "duplicate_order", "Order number \""+key+"\" also appears on "+others.join(", ")+".");
     });
   });
