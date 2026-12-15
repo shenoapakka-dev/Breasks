@@ -974,7 +974,9 @@ function parseEtmPaste(raw){
 
   var webOrderNumber = "";
   head.split("\n").map(function(l){ return l.trim(); }).some(function(t){
-    if(/^[A-Za-z0-9]{9}$/.test(t) && t.toUpperCase()!==lnOrder){ webOrderNumber = t.toUpperCase(); return true; }
+    // Matches the LN Order Number's plain 9-char form, or a Web Order Number
+    // carrying its one-letter dash suffix (e.g. "KA5661917-G").
+    if(/^[A-Za-z0-9]{9}(-[A-Za-z])?$/.test(t) && t.toUpperCase()!==lnOrder){ webOrderNumber = t.toUpperCase(); return true; }
     return false;
   });
 
@@ -1023,6 +1025,9 @@ var _submittingRequest = false; // guards against a double Submit click/Enter fi
 async function submitRequest(){
   clearInvalidFields();
   var ORDER_NO_RE = /^[A-Za-z0-9]{9}$/;
+  // Web Order Number only: some online orders carry a one-letter suffix after
+  // a dash (e.g. "KA5661917-G") — the LN Order Number never does.
+  var WEB_ORDER_NO_RE = /^[A-Za-z0-9]{9}(-[A-Za-z])?$/;
   var orderTypeEl=$("#orderTypeSel"), webEl=$("#webOrderNumberInput"), lnEl=$("#lnOrderInput"),
       mobileEl=$("#mobileInput"), regionEl=$("#regionSel"), amountEl=$("#amountInput"),
       reasonEl=$("#reasonSel"), sourceEl=$("#sourceSel"), scopeEl=$("#scopeSel"),
@@ -1036,7 +1041,7 @@ async function submitRequest(){
   var webVal = webEl.value.trim(), lnVal = lnEl.value.trim();
   if(orderType==="Online"){
     if(!webVal) fail(webEl);
-    else if(!ORDER_NO_RE.test(webVal)) fail(webEl);
+    else if(!WEB_ORDER_NO_RE.test(webVal)) fail(webEl);
     else if(!/^[UKQO]/i.test(webVal)) fail(webEl);
   }
   if(!lnVal) fail(lnEl);
@@ -1057,7 +1062,7 @@ async function submitRequest(){
     var m1 = PREFIX_MAP[lnVal.slice(0,2).toUpperCase()];
     if(m1 && m1.every(function(x){ return x.type && x.type!==orderType; })) fail(lnEl);
   }
-  if(orderType==="Online" && ORDER_NO_RE.test(webVal)){
+  if(orderType==="Online" && WEB_ORDER_NO_RE.test(webVal)){
     var m2 = PREFIX_MAP[webVal.slice(0,2).toUpperCase()];
     if(m2 && m2.every(function(x){ return x.type && x.type!=="Online"; })) fail(webEl);
   }
@@ -1786,7 +1791,7 @@ function renderNewRequest(){
     '<form id="newReqForm">'+
       '<div class="grid cols2" style="margin-bottom:14px">'+
         '<div class="field"><label>Order Type *</label><select name="orderType" id="orderTypeSel"><option value="">Select…</option><option value="Store">Store</option><option value="Online">Online</option></select></div>'+
-        '<div class="field" id="webOrderField"><label>Web Order Number <span id="webOrderReq">*</span></label><input type="text" id="webOrderNumberInput" name="webOrderNumber" maxlength="9" placeholder="9 letters/digits, e.g. WU1234567"><button type="button" class="linkbtn" data-etm="web" data-etm-src="webOrderNumberInput" style="padding:2px 0">Open in ETM ↗</button></div>'+
+        '<div class="field" id="webOrderField"><label>Web Order Number <span id="webOrderReq">*</span></label><input type="text" id="webOrderNumberInput" name="webOrderNumber" maxlength="11" placeholder="9 letters/digits, e.g. WU1234567 (or KA5661917-G)"><button type="button" class="linkbtn" data-etm="web" data-etm-src="webOrderNumberInput" style="padding:2px 0">Open in ETM ↗</button></div>'+
       '</div>'+
       '<div class="grid cols2" style="margin-bottom:14px">'+
         '<div class="field"><label>LN Order Number *</label><input type="text" id="lnOrderInput" name="lnOrder" maxlength="9" placeholder="9 letters/digits, e.g. BS1234567"><button type="button" class="linkbtn" data-etm="ln" data-etm-src="lnOrderInput" style="padding:2px 0">Open in ETM ↗</button><div class="hint" id="dupHint"></div></div>'+
